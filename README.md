@@ -17,8 +17,10 @@ spectrum-signal-edge/
 ├── spectrum-recognition/     # 检测识别模型代码、样本和运行结果
 ├── received-models/          # 校验后的下发模型副本
 ├── all_results/              # 固定样本的整体实验资料
-├── requirements-rf-spectrum.txt
-├── requirements-rf-sionna.txt
+├── docs/
+│   ├── requirements-rf-spectrum.txt
+│   ├── requirements-rf-sionna.txt
+│   └── spectrum-innovations.md
 └── start.sh                  # 启动频谱后台和页面
 ```
 
@@ -33,7 +35,7 @@ spectrum-signal-edge/
 | `rf-spectrum` | `/home/lenovo/anaconda3/envs/rf-spectrum/bin/python` | 后台、Agent、预处理和模型推理 |
 | `rf-sionna` | `/home/lenovo/anaconda3/envs/rf-sionna/bin/python` | 信号分离 BER 计算 |
 
-依赖参考分别为 `requirements-rf-spectrum.txt`、`requirements-rf-sionna.txt`。迁移时需按目标设备检查 Python、GPU 驱动、CUDA 及依赖兼容性。当前模型包在端侧解码后加载为浮点权重，不应据此认定使用了原生 INT8 加速。
+两个环境的依赖分别见 [docs/requirements-rf-spectrum.txt](docs/requirements-rf-spectrum.txt) 和 [docs/requirements-rf-sionna.txt](docs/requirements-rf-sionna.txt)。迁移时需按目标设备检查 Python、GPU 驱动、CUDA 及依赖兼容性。当前模型包在端侧解码后加载为浮点权重，不应据此认定使用了原生 INT8 加速。
 
 ## 启动和连接云侧
 
@@ -79,6 +81,14 @@ bash start.sh
 
 浏览器打开 <http://127.0.0.1:8080/>。结束后台时，在启动它的终端按 `Ctrl+C`。脚本不负责停止 Agent 或 SSH 隧道。
 
+频谱检测与识别默认使用 10 MHz 采样率；可在启动时用命令行参数指定实际采样率，单位为 Hz：
+
+```bash
+bash start.sh --sample-rate 20000000
+```
+
+该参数用于时间、频率范围和局部 IQ 提取，不会对原始信号重新采样。固定样本库记录的采样率必须与设置值一致；当前样本为 10 MHz，应使用默认值。接入其他采样率的数据还需准备对应样本及索引，不能仅通过修改参数接入新数据。旧任务恢复时必须使用该任务原来的采样率。
+
 需要修改参数时，可在启动前设置以下环境变量；Agent 必须使用相同的云地址、编号和模型目录：
 
 ```bash
@@ -110,4 +120,4 @@ bash start.sh
 - **信号分离 BER 失败**：检查 `rf-sionna` 环境及样本真值。
 - **迁移到新设备**：`.gitignore` 排除固定样本、运行记录和部分实验明细；仅克隆仓库可能不足以运行，需另行准备这些文件和模型。
 
-- **端口号被占用**sudo lsof -iTCP:8080 -sTCP:LISTEN -nP查询占用该端口号的进程，然后kill相应的PID即可。
+- **端口号被占用**：sudo lsof -iTCP:8080 -sTCP:LISTEN -nP查询占用该端口号的进程，然后kill相应的PID即可。

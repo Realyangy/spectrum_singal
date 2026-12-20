@@ -1,5 +1,7 @@
 """Run one task using only the delivered qmodel's parameters."""
+import argparse
 import json
+import math
 import os
 import subprocess
 import sys
@@ -68,7 +70,7 @@ def separation(sample, model, output):
             'mse': mse, 'mse_db': float(10*np.log10(max(mse, 1e-30))), **ber,
             'images': ['waveforms.png', 'spectrograms.png'], 'output_iq': 'recovered-iq.npy'}
 
-def spectrum(sample, model, output):
+def spectrum(sample, model, output, sample_rate=10_000_000.0):
     import cv2
     from ultralytics import YOLO
     from ultralytics.nn.tasks import DetectionModel
@@ -100,9 +102,9 @@ def spectrum(sample, model, output):
     for i, (coords, confidence) in enumerate(zip(detected.boxes.xyxy.cpu().numpy(), detected.boxes.conf.cpu().numpy()), 1):
         box = [float(coords[0]/image.shape[1]), float(coords[1]/image.shape[0]), float(coords[2]/image.shape[1]), float(coords[3]/image.shape[0])]
         record = {'detection_id': i, 'confidence': float(confidence), 'box_xyxy_normalized': box,
-                  'features': box_features(box, 10000000., len(raw)/10000000.)}
+                  'features': box_features(box, sample_rate, len(raw)/sample_rate)}
         try:
-            extracted, quality = extract_iq(raw, box, 10000000.)
+            extracted, quality = extract_iq(raw, box, sample_rate)
             np.save(model_inputs / f'xcit-{i:03d}.npy', extracted, allow_pickle=False)
             record['extraction'] = quality
             record['xcit'] = classify_iq(classifier, extracted, device)
@@ -113,11 +115,19 @@ def spectrum(sample, model, output):
     if not (output / 'detections.png').is_file():
         raise RuntimeError('未能生成检测图片')
     return {'task': 'spectrum-analysis', 'sample_id': sample['metadata']['sample_id'],
-            'sample_rate_hz': 10000000, 'detections': predictions, 'images': ['detections.png']}
+            'sample_rate_hz': sample_rate, 'detections': predictions, 'images': ['detections.png']}
 
 if __name__ == '__main__':
-    sample = json.loads(Path(sys.argv[1]).read_text())
-    model, output = Path(sys.argv[2]), Path(sys.argv[3])
+    parser = argparse.ArgumentParser(description='端侧信号推理')
+    parser.add_argument('sample', type=Path)
+    parser.add_argument('model', type=Path)
+    parser.add_argument('output', type=Path)
+    parser.add_argument('--sample-rate', type=float, default=10_000_000.0, metavar='HZ')
+    args = parser.parse_args()
+    if not math.isfinite(args.sample_rate) or args.sample_rate <= 0:
+        parser.error('--sample-rate 必须是大于零的有限数值')
+    sample = json.loads(args.sample.read_text())
+    model, output = args.model, args.output
     output.mkdir(parents=True, exist_ok=True)
-    result = separation(sample, model, output) if sample['metadata']['task'] == 'signal-separation' else spectrum(sample, model, output)
+    result = separation(sample, model, output) if sample['metadata']['task'] == 'signal-separation' else spectrum(sample, model, output, args.sample_rate)
     (output / 'result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False), encoding='utf-8')

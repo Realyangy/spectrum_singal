@@ -1,6 +1,8 @@
 """Local RF task service. The existing cloud-edge agent receives the models."""
 import hashlib
+import argparse
 import json
+import math
 import os
 import re
 import shutil
@@ -25,6 +27,7 @@ RUN_ROOTS = {'signal-separation': ROOT / 'spectrum-separation' / 'interactions',
 CLOUD = os.environ.get('RF_CLOUD_URL', 'http://127.0.0.1:18091').rstrip('/')
 NODE = os.environ.get('RF_NODE_ID', 'lenovo-wsl')
 PYTHON = os.environ.get('RF_SPECTRUM_PYTHON', '/home/lenovo/anaconda3/envs/rf-spectrum/bin/python')
+SAMPLE_RATE_HZ = 10_000_000.0
 OPENER = build_opener(ProxyHandler({}))
 LOCK = threading.RLock()
 STATE = {'phase': 'idle', 'active': False, 'message': '等待发起任务'}
@@ -61,6 +64,9 @@ def choose_sample(task, sample_id):
     if len(matches) != 1:
         raise ValueError('未找到样本')
     item = matches[0]
+    if task == 'spectrum-analysis' and 'sample_rate_hz' in item:
+        if not math.isclose(float(item['sample_rate_hz']), SAMPLE_RATE_HZ, rel_tol=1e-9):
+            raise ValueError('设置的采样率与样本记录不一致，请使用样本实际采样率')
     def resolve_file(name):
         path = (library / name).resolve()
         if library not in path.parents or not path.is_file():
@@ -247,6 +253,11 @@ def run(sample, stop, existing_task_id=None):
                 raise ValueError('本地样本与云端原任务不一致，不能恢复')
             if task.get('status') in ('completed', 'failed', 'cancelled'):
                 raise ValueError('云端任务已结束，不能恢复')
+            info_path = RUN_ROOTS[kind] / task_id / 'sample-info.json'
+            if kind == 'spectrum-analysis' and info_path.is_file():
+                prior_rate = json.loads(info_path.read_text(encoding='utf-8')).get('effective_sample_rate_hz', 10_000_000.0)
+                if not math.isclose(prior_rate, SAMPLE_RATE_HZ, rel_tol=1e-9):
+                    raise ValueError('当前采样率与原任务不一致，不能恢复')
         out = RUN_ROOTS[kind] / task_id; out.mkdir(parents=True, exist_ok=bool(existing_task_id))
         shutil.copytree(prep_dir / 'model-input', out / 'model-input', dirs_exist_ok=True)
         RUNS.mkdir(parents=True, exist_ok=True)
@@ -254,7 +265,10 @@ def run(sample, stop, existing_task_id=None):
         if not link.exists(): link.symlink_to(out, target_is_directory=True)
         elif link.resolve() != out.resolve(): raise ValueError('任务记录路径冲突')
         sample_file = out / 'sample.json'; sample_file.write_text(json.dumps(sample, ensure_ascii=False, indent=2), encoding='utf-8')
-        (out / 'sample-info.json').write_text(json.dumps({'task_id':task_id, 'sample':info}, ensure_ascii=False, indent=2), encoding='utf-8')
+        sample_info = {'task_id': task_id, 'sample': info}
+        if kind == 'spectrum-analysis':
+            sample_info['effective_sample_rate_hz'] = SAMPLE_RATE_HZ
+        (out / 'sample-info.json').write_text(json.dumps(sample_info, ensure_ascii=False, indent=2), encoding='utf-8')
         raw = out / 'input'; raw.mkdir(exist_ok=True)
         input_copy = raw / 'input-iq.npy'
         shutil.copyfile(prep_input, input_copy)
@@ -302,7 +316,10 @@ def run(sample, stop, existing_task_id=None):
         marker = out / 'model-ready'; marker.unlink(missing_ok=True)
         env = dict(os.environ, RF_READY_MARKER=str(marker), MPLCONFIGDIR='/tmp/rf-edge-mpl', YOLO_CONFIG_DIR='/tmp/rf-edge-yolo')
         log = (out / 'worker.log').open('w', encoding='utf-8')
-        process = subprocess.Popen([PYTHON, str(ROOT / 'backend/infer.py'), str(worker_sample_file), str(model), str(out)], stdout=log, stderr=subprocess.STDOUT, env=env)
+        command = [PYTHON, str(ROOT / 'backend/infer.py'), str(worker_sample_file), str(model), str(out)]
+        if kind == 'spectrum-analysis':
+            command += ['--sample-rate', str(SAMPLE_RATE_HZ)]
+        process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=env)
         reported = False
         while process.poll() is None:
             poll()
@@ -406,6 +423,11 @@ class Handler(SimpleHTTPRequestHandler):
         except (ValueError, KeyError, TypeError, OSError) as exc: self.response_json({'error':str(exc)},400)
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description='频谱端侧服务')
+    parser.add_argument('--sample-rate', type=float, default=SAMPLE_RATE_HZ, metavar='HZ', help='频谱识别输入采样率（Hz，默认 10000000）')
+    SAMPLE_RATE_HZ = parser.parse_args().sample_rate
+    if not math.isfinite(SAMPLE_RATE_HZ) or SAMPLE_RATE_HZ <= 0:
+        parser.error('--sample-rate 必须是大于零的有限数值')
     RUNS.mkdir(parents=True, exist_ok=True)
     print('频谱端侧服务：http://127.0.0.1:8080/', flush=True)
     ThreadingHTTPServer(('127.0.0.1', int(os.environ.get('RF_PORT', '8080'))), Handler).serve_forever()
